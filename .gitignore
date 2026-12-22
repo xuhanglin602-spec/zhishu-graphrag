@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+backend/.test_tmp/
+backend/data/*.db
+backend/data/*.db-wal
+backend/data/*.db-shm
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Env & local secrets
+.env
+.env.local
