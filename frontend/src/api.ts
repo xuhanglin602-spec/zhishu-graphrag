@@ -6,6 +6,27 @@ export class ApiError extends Error {
   }
 }
 
+let activeBearerToken: string | null = null;
+
+export function setActiveBearerToken(token: string | null): void {
+  activeBearerToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getActiveBearerToken(): string | null {
+  return activeBearerToken;
+}
+
+export function getAuthHeaders(tenantId: string, role: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Tenant-Id': tenantId,
+    'X-Role': role,
+  };
+  if (activeBearerToken) {
+    headers['Authorization'] = `Bearer ${activeBearerToken}`;
+  }
+  return headers;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: {
@@ -20,8 +41,7 @@ export async function apiRequest<T>(
     method,
     headers: {
       'Content-Type': 'application/json',
-      'X-Tenant-Id': tenantId,
-      'X-Role': role,
+      ...getAuthHeaders(tenantId, role),
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });

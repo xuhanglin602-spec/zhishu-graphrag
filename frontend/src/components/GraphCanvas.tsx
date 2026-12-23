@@ -28,6 +28,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [activeCommunity, setActiveCommunity] = useState<string | null>(null);
 
   const width = 760;
 
@@ -102,22 +103,34 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     );
   }
 
-  const hasHighlight = highlightNodeSet.size > 0;
+  const hasHighlight = highlightNodeSet.size > 0 || activeCommunity !== null;
 
   return (
     <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-white">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-3.5 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
-          {Object.entries(communityColors).map(([comm, pal]) => (
-            <span
-              key={comm}
-              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium"
-              style={{ backgroundColor: pal.badge, color: pal.text }}
-            >
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: pal.stroke }} />
-              {comm}
-            </span>
-          ))}
+          {Object.entries(communityColors).map(([comm, pal]) => {
+            const isActive = activeCommunity === comm;
+            return (
+              <button
+                key={comm}
+                type="button"
+                title="点击筛选此社区（再次点击取消）"
+                onClick={() => setActiveCommunity(isActive ? null : comm)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium transition ${
+                  isActive
+                    ? 'ring-2 ring-blue-500 ring-offset-1'
+                    : activeCommunity !== null
+                    ? 'opacity-45 hover:opacity-80'
+                    : 'hover:opacity-90'
+                }`}
+                style={{ backgroundColor: pal.badge, color: pal.text }}
+              >
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: pal.stroke }} />
+                {comm}
+              </button>
+            );
+          })}
         </div>
         <span className="tabular-nums text-slate-500">
           {nodes.length} 实体 · {edges.length} 关系
@@ -159,11 +172,17 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           const p1 = positions[e.source];
           const p2 = positions[e.target];
           if (!p1 || !p2) return null;
+          const srcNode = nodes.find((n) => n.id === e.source);
+          const tgtNode = nodes.find((n) => n.id === e.target);
+          const inActiveComm =
+            activeCommunity === null ||
+            (srcNode?.community === activeCommunity && tgtNode?.community === activeCommunity);
           const isHighlighted =
             highlightEdgeSet.has(`${e.source}->${e.target}`) ||
             highlightEdgeSet.has(`${e.target}->${e.source}`) ||
             selectedId === e.source ||
-            selectedId === e.target;
+            selectedId === e.target ||
+            (activeCommunity !== null && inActiveComm);
           const dimmed = hasHighlight && !isHighlighted && !selectedId;
           const mx = (p1.x + p2.x) / 2;
           const my = (p1.y + p2.y) / 2;
@@ -212,7 +231,11 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           if (!p) return null;
           const pal = communityColors[node.community || '默认社区'] || COMMUNITY_PALETTE[0];
           const isSelected = selectedId === node.id;
-          const isHighlighted = highlightNodeSet.has(node.id) || node.is_seed;
+          const inActiveComm = activeCommunity === null || (node.community || '默认社区') === activeCommunity;
+          const isHighlighted =
+            highlightNodeSet.has(node.id) ||
+            node.is_seed ||
+            (activeCommunity !== null && inActiveComm);
           const dimmed = hasHighlight && !isHighlighted && !isSelected;
           const labelWidth = Math.max(66, Math.min(126, node.id.length * 11 + 20));
 

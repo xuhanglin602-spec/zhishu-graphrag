@@ -15,6 +15,8 @@ interface IntegrationViewProps {
   tenantId: string;
   role: string;
   initialTab?: string;
+  activeJwt?: string | null;
+  onMountJwt?: (token: string | null) => void;
   onActivity: () => void;
   onError: (msg: string) => void;
 }
@@ -49,6 +51,8 @@ interface IntegrationOverview {
 export const IntegrationView: React.FC<IntegrationViewProps> = ({
   tenantId,
   role,
+  activeJwt,
+  onMountJwt,
   onActivity,
   onError,
 }) => {
@@ -367,6 +371,21 @@ export const IntegrationView: React.FC<IntegrationViewProps> = ({
                 <div className="mt-1.5 text-[10px] text-cyan-300">
                   Claims: {JSON.stringify(issuedJwt.claims)}
                 </div>
+                {onMountJwt && (
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onMountJwt(activeJwt === issuedJwt.access_token ? null : issuedJwt.access_token)}
+                      className={`cursor-pointer rounded-lg px-2.5 py-1 font-sans text-[11px] font-semibold transition ${
+                        activeJwt === issuedJwt.access_token
+                          ? 'bg-rose-500/90 text-white hover:bg-rose-600'
+                          : 'bg-emerald-600 text-white hover:bg-emerald-500'
+                      }`}
+                    >
+                      {activeJwt === issuedJwt.access_token ? '卸载会话 JWT 凭证' : '挂载为当前会话凭证'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

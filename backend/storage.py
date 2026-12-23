@@ -17,6 +17,13 @@ import numpy as np
 
 from seed_data import DEFAULT_FEATURE_FLAGS, build_initial_tenants, build_initial_traces
 
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+except ImportError:
+    pass
+
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "data" / "graphrag.db"
 
 
@@ -308,6 +315,14 @@ class SQLiteStore:
                     json.dumps(graph["communities"], ensure_ascii=False),
                 ),
             )
+
+    def delete_document(self, tenant_id: str, doc_id: str) -> bool:
+        with self._lock, closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                "DELETE FROM documents WHERE id = ? AND tenant_id = ?",
+                (doc_id, tenant_id),
+            )
+            return cur.rowcount > 0
 
     # ---------- Traces, Evals, Async Tasks ----------
     def save_trace(self, trace: dict[str, Any]) -> None:

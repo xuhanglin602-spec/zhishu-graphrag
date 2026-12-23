@@ -15,3 +15,6 @@ frontend/dist/
 # Env & local secrets
 .env
 .env.local
+
+# Personal local notes (excluded from public repository)
+docs/RESUME_GUIDE.md

@@ -34,7 +34,7 @@ ROLES_MATRIX: dict[str, dict[str, Any]] = {
             "integration:gateway", "integration:apikey", "integration:third_party",
             "workbench:retrieval", "workbench:graph", "workbench:tasks", "workbench:eval",
             "governance:trace",
-            "model:extract", "model:embedding",
+            "model:router", "model:extract", "model:embedding",
         ],
     },
     "member": {

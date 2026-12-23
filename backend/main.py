@@ -246,7 +246,8 @@ def app_qa(
     x_role: str = Header(default="super_admin"),
 ) -> dict[str, Any]:
     tid, role, _ = resolve_identity(authorization, x_tenant_id, x_role)
-    gw = enforce_gateway(tid, role, "app:qa", check_limit=True)
+    required_perm = "app:chat" if req.scenario == "多轮对话" else "app:qa"
+    gw = enforce_gateway(tid, role, required_perm, check_limit=True)
     res = state.answer_query(tid, role, req.query, req.history, req.scenario)
     res["gateway"] = gw
     return res
@@ -260,7 +261,8 @@ def app_qa_stream(
     x_role: str = Header(default="super_admin"),
 ) -> StreamingResponse:
     tid, role, _ = resolve_identity(authorization, x_tenant_id, x_role)
-    enforce_gateway(tid, role, "app:qa", check_limit=True)
+    required_perm = "app:chat" if req.scenario == "多轮对话" else "app:qa"
+    enforce_gateway(tid, role, required_perm, check_limit=True)
     return StreamingResponse(
         state.stream_answer_events(tid, role, req.query, req.history, req.scenario),
         media_type="text/event-stream",
@@ -568,6 +570,21 @@ async def upload_ingest_file(
     return task
 
 
+@app.delete("/api/workbench/documents/{doc_id}")
+def delete_workbench_document(
+    doc_id: str,
+    authorization: str = Header(default=""),
+    x_tenant_id: str = Header(default="tenant-star"),
+    x_role: str = Header(default="super_admin"),
+) -> dict[str, Any]:
+    tid, role, _ = resolve_identity(authorization, x_tenant_id, x_role)
+    enforce_gateway(tid, role, "workbench:tasks", check_limit=False)
+    try:
+        return state.delete_document(tid, doc_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"租户 {tid} 中未找到文档 {doc_id}")
+
+
 @app.get("/api/workbench/eval")
 def get_eval_overview(
     authorization: str = Header(default=""),
@@ -724,7 +741,7 @@ def test_model_router(
     x_role: str = Header(default="super_admin"),
 ) -> dict[str, Any]:
     tid, role, _ = resolve_identity(authorization, x_tenant_id, x_role)
-    enforce_gateway(tid, role, "app:qa", check_limit=False)
+    enforce_gateway(tid, role, "model:router", check_limit=False)
     return state.route_chat_model(tid, req.query, len(req.history), req.scenario)
 
 

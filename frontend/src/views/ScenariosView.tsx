@@ -3,7 +3,9 @@ import {
   ArrowRight,
   BookOpen,
   ChatCircleDots,
+  Check,
   Clock,
+  Copy,
   GitBranch,
   Lightning,
   MagnifyingGlass,
@@ -12,8 +14,9 @@ import {
   Sparkle,
   WarningCircle,
 } from '@phosphor-icons/react';
-import { apiRequest } from '../api';
+import { apiRequest, getAuthHeaders } from '../api';
 import { GraphCanvas } from '../components/GraphCanvas';
+import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import type { BootstrapData, GraphEdge, GraphNode, QAResponse, RetrievalResponse } from '../types';
 
 interface ScenariosViewProps {
@@ -58,6 +61,17 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
   const [qaLoading, setQaLoading] = useState(false);
   const [qaResult, setQaResult] = useState<QAResponse | null>(null);
   const [qaStreaming, setQaStreaming] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopy = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+    } catch {
+      onError('剪贴板写入失败，请手动选中复制');
+    }
+  };
 
   // 2. Multi-turn Chat State
   const [chatHistory, setChatHistory] = useState<
@@ -138,8 +152,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Tenant-Id': tenantId,
-          'X-Role': role,
+          ...getAuthHeaders(tenantId, role),
         },
         body: JSON.stringify({ query: q, scenario: '知识问答' }),
       });
@@ -390,11 +403,19 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                       </span>
                       <span>¥{qaResult.cost_cny.toFixed(4)}</span>
                       <span className="font-mono text-slate-400">{qaResult.trace_id}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy('qa', qaResult.answer)}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                      >
+                        {copiedId === 'qa' ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                        {copiedId === 'qa' ? '已复制' : '复制'}
+                      </button>
                     </div>
                   </div>
 
-                  <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
-                    {qaResult.answer}
+                  <div>
+                    <MarkdownRenderer content={qaResult.answer} />
                     {qaStreaming && (
                       <span className="ml-1 inline-block h-4 w-1.5 animate-pulse bg-blue-600 align-middle" />
                     )}
@@ -552,7 +573,7 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
                         : 'border border-slate-200 bg-slate-50 text-slate-800'
                     }`}
                   >
-                    <div className="whitespace-pre-wrap">{m.content}</div>
+                    <MarkdownRenderer content={m.content} inverted={m.role === 'user'} />
                     {m.meta && (
                       <div className="mt-2 flex flex-wrap gap-2 border-t border-slate-200/80 pt-2 text-[11px] text-slate-500">
                         <span>模型：{m.meta.routing.model.name}</span>
@@ -844,13 +865,21 @@ export const ScenariosView: React.FC<ScenariosViewProps> = ({
               <div className="rounded-2xl border border-slate-200 bg-white p-5 lg:col-span-7">
                 <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-3">
                   <span className="text-sm font-bold text-slate-900">{opsFocus}</span>
-                  <span className="rounded-lg bg-orange-50 px-2.5 py-1 text-xs font-medium text-orange-800">
-                    {opsReport.routing.model.name} · {opsReport.generated_at}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-lg bg-orange-50 px-2.5 py-1 text-xs font-medium text-orange-800">
+                      {opsReport.routing.model.name} · {opsReport.generated_at}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('ops', opsReport.report_markdown)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                    >
+                      {copiedId === 'ops' ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+                      {copiedId === 'ops' ? '已复制' : '复制'}
+                    </button>
+                  </div>
                 </div>
-                <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
-                  {opsReport.report_markdown}
-                </div>
+                <MarkdownRenderer content={opsReport.report_markdown} />
               </div>
 
               <div className="space-y-4 lg:col-span-5">

@@ -7,10 +7,11 @@ import {
   SlidersHorizontal,
   Stack,
   Target,
+  Trash,
   UploadSimple,
   WarningCircle,
 } from '@phosphor-icons/react';
-import { apiRequest } from '../api';
+import { apiRequest, getAuthHeaders } from '../api';
 import { GraphCanvas } from '../components/GraphCanvas';
 import type { BootstrapData, GraphCommunity, GraphEdge, GraphNode, RetrievalResponse } from '../types';
 
@@ -212,7 +213,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       form.append('category', docCat || '上传文档');
       const res = await fetch('/api/workbench/tasks/upload', {
         method: 'POST',
-        headers: { 'X-Tenant-Id': tenantId, 'X-Role': role },
+        headers: getAuthHeaders(tenantId, role),
         body: form,
       });
       const data = await res.json().catch(() => ({}));
@@ -223,6 +224,20 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     } finally {
       setUploadingFile(false);
       e.target.value = '';
+    }
+  };
+
+  const handleDeleteDocument = async (docId: string, title: string) => {
+    try {
+      await apiRequest(`/api/workbench/documents/${docId}`, {
+        method: 'DELETE',
+        tenantId,
+        role,
+      });
+      await loadGraph();
+      onActivity();
+    } catch (err) {
+      onError(`删除《${title}》失败：${(err as Error).message}`);
     }
   };
 
@@ -431,16 +446,26 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               </h3>
               <div className="mb-3 space-y-1.5">
                 {graphData.documents.map((d) => (
-                  <div key={d.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs">
-                    <div>
+                  <div key={d.id} className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs">
+                    <div className="min-w-0 truncate">
                       <span className="font-semibold text-slate-800">{d.title}</span>
                       <span className="ml-2 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] text-blue-700">
                         {d.category}
                       </span>
                     </div>
-                    <span className="tabular-nums text-slate-500">
-                      {d.chunk_count} 切片 · {d.updated_at}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="tabular-nums text-slate-500">
+                        {d.chunk_count} 切片 · {d.updated_at}
+                      </span>
+                      <button
+                        type="button"
+                        title={`删除《${d.title}》并重建索引与社区`}
+                        onClick={() => handleDeleteDocument(d.id, d.title)}
+                        className="cursor-pointer rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash size={14} />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

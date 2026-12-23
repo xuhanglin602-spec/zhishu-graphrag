@@ -14,7 +14,7 @@ import {
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
-import { apiRequest } from './api';
+import { apiRequest, setActiveBearerToken } from './api';
 import type { BootstrapData, NavSection } from './types';
 import { ArchitectureView } from './views/ArchitectureView';
 import { GovernanceView } from './views/GovernanceView';
@@ -47,6 +47,12 @@ export default function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [activeJwt, setActiveJwt] = useState<string | null>(null);
+
+  const handleMountJwt = useCallback((token: string | null) => {
+    setActiveBearerToken(token);
+    setActiveJwt(token);
+  }, []);
 
   const showError = useCallback((msg: string) => {
     setToast(msg);
@@ -159,6 +165,24 @@ export default function App() {
                   <Cloud size={15} weight="duotone" />
                   {bootstrap.cloud_modes[bootstrap.cloud_mode]?.name}
                 </button>
+
+                {activeJwt && (
+                  <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700">
+                    <ShieldCheck size={14} weight="fill" />
+                    JWT Bearer 生效中
+                    <button
+                      type="button"
+                      title="卸载 JWT 凭证"
+                      onClick={() => {
+                        handleMountJwt(null);
+                        loadBootstrap();
+                      }}
+                      className="cursor-pointer rounded p-0.5 hover:bg-emerald-100"
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                )}
               </>
             )}
           </div>
@@ -263,6 +287,11 @@ export default function App() {
                   tenantId={tenantId}
                   role={role}
                   initialTab={subTab}
+                  activeJwt={activeJwt}
+                  onMountJwt={(token) => {
+                    handleMountJwt(token);
+                    loadBootstrap();
+                  }}
                   onActivity={loadBootstrap}
                   onError={showError}
                 />

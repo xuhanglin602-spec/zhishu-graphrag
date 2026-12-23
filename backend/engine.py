@@ -310,6 +310,53 @@ class PlatformState:
         }
 
     # ---------- Optional External LLM & Grounded Local Synthesizer ----------
+    def _stream_external_llm(self, system_prompt: str, user_prompt: str) -> Generator[str, None, None]:
+        """Stream real SSE token deltas from an OpenAI-compatible /chat/completions endpoint."""
+        cfg = self.external_llm_config
+        if not cfg.get("enabled") or not cfg.get("api_key"):
+            return
+        base_url = str(cfg.get("base_url", "")).strip()
+        parsed = urllib.parse.urlparse(base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return
+        url = base_url.rstrip("/") + "/chat/completions"
+        payload = json.dumps(
+            {
+                "model": cfg.get("model_name") or "gpt-4o-mini",
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.2,
+                "stream": True,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+                "Authorization": f"Bearer {cfg['api_key']}",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="ignore").strip()
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                    delta = chunk["choices"][0].get("delta", {}).get("content", "")
+                    if delta:
+                        yield delta
+                except (KeyError, ValueError, TypeError):
+                    continue
+
     def _call_external_llm(self, system_prompt: str, user_prompt: str) -> str | None:
         cfg = self.external_llm_config
         if not cfg.get("enabled") or not cfg.get("api_key"):
@@ -620,7 +667,130 @@ class PlatformState:
         history: list[dict[str, str]] | None = None,
         scenario: str = "知识问答",
     ) -> Generator[str, None, None]:
-        """Yield SSE events: meta -> delta chunks -> done."""
+        """Yield SSE events: meta -> delta chunks -> done.
+
+        When an external OpenAI-compatible LLM is configured, tokens are streamed directly
+        from the upstream provider via HTTP SSE. Otherwise falls back to grounded local synthesis.
+        """
+        history = history or []
+        tenant = self.get_tenant(tenant_id)
+        cfg = self.external_llm_config
+        can_stream_external = bool(cfg.get("enabled") and cfg.get("api_key"))
+
+        # Check cache first when streaming external LLM so cache hits still return instantly
+        effective_query = query
+        rewritten = False
+        if history and len(query) < 22:
+            last_user = next((m["content"] for m in reversed(history) if m.get("role") == "user"), "")
+            if last_user and last_user != query:
+                effective_query = f"{last_user} {query}"
+                rewritten = True
+
+        norm_key = re.sub(r"\s+", "", effective_query.lower())
+        vec_idx = self.vector_indexes[tenant_id]
+        q_vec = vec_idx.embed_texts([effective_query])[0] if vec_idx.dimension > 0 else np.zeros(0)
+        use_cache = bool(self.feature_flags["enable_semantic_cache"]["enabled"]) and len(history) == 0
+
+        if can_stream_external and not (use_cache and self.semantic_cache.get(tenant_id, norm_key, q_vec)[0] is not None):
+            t0 = time.perf_counter()
+            trace_id = f"tr-{uuid.uuid4().hex[:8]}"
+            retrieval = self.retrieve(tenant_id, effective_query, top_k=4)
+            routing = self.route_chat_model(tenant_id, effective_query, len(history), scenario)
+            model = routing["model"]
+            fused = retrieval["fused_results"]
+            sub_edges = retrieval["subgraph"]["edges"]
+            context_text = "\n".join(f"[{i+1}] 《{c['doc_title']}》：{c['content']}" for i, c in enumerate(fused))
+            graph_text = "\n".join(f"- ({e['source']}) --[{e['relation']}]--> ({e['target']})" for e in sub_edges[:6])
+            sys_prompt = (
+                f"你是企业级 GraphRAG 智能知识助手，当前服务租户为「{tenant['name']}」。"
+                "请严格依据提供的文档片段和知识图谱三元组回答，并在关键结论后使用 [1]、[2] 标注引用来源。"
+            )
+            usr_prompt = f"用户问题：{query}\n\n检索证据：\n{context_text}\n\n知识图谱关联：\n{graph_text}"
+
+            spans: list[dict[str, Any]] = [
+                {"name": "API网关鉴权 & 租户路由", "duration_ms": 8, "status": "ok", "detail": f"X-Tenant-Id={tenant_id}"},
+                {"name": "向量 + BM25 混合召回", "duration_ms": retrieval["timings_ms"]["vector"], "status": "ok", "detail": f"{vec_idx.dimension}D LSA + BM25"},
+                {"name": "图谱召回 (PPR + Louvain社区)", "duration_ms": retrieval["timings_ms"]["graph"], "status": "ok" if retrieval["flags_applied"]["graph_recall"] else "degraded", "detail": f"命中 {len(retrieval['subgraph']['nodes'])} 实体"},
+                {"name": "融合精排 (RRF + 多特征重排)", "duration_ms": retrieval["timings_ms"]["rerank"], "status": "ok" if retrieval["flags_applied"]["fusion_rerank"] else "degraded", "detail": f"Top-{len(fused)} 证据"},
+            ]
+            meta_payload = {
+                "trace_id": trace_id,
+                "tenant_id": tenant_id,
+                "query": query,
+                "effective_query": effective_query,
+                "rewritten": rewritten,
+                "llm_source": "external_api_stream",
+                "cache_hit": False,
+                "total_ms": retrieval["timings_ms"]["total"],
+                "tokens": {"prompt": 0, "completion": 0, "total": 0},
+                "cost_cny": 0.0,
+                "routing": routing,
+                "citations": [
+                    {
+                        "index": idx + 1,
+                        "chunk_id": c["chunk_id"],
+                        "doc_id": c["doc_id"],
+                        "doc_title": c["doc_title"],
+                        "content": c["content"],
+                        "vector_score": c["vector_score"],
+                        "bm25_score": c.get("bm25_score", 0.0),
+                        "graph_score": c["graph_score"],
+                        "final_score": c["final_score"],
+                        "source_tag": c["source_tag"],
+                    }
+                    for idx, c in enumerate(fused)
+                ],
+                "subgraph": retrieval["subgraph"],
+                "flags_applied": retrieval["flags_applied"],
+                "spans": spans,
+            }
+            yield f"event: meta\ndata: {json.dumps(meta_payload, ensure_ascii=False)}\n\n"
+
+            assembled_parts: list[str] = []
+            try:
+                for token in self._stream_external_llm(sys_prompt, usr_prompt):
+                    assembled_parts.append(token)
+                    yield f"event: delta\ndata: {json.dumps({'text': token}, ensure_ascii=False)}\n\n"
+            except Exception:
+                assembled_parts = []
+
+            if assembled_parts:
+                full_answer = "".join(assembled_parts)
+                gen_ms = max(20, int((time.perf_counter() - t0) * 1000) - retrieval["timings_ms"]["total"])
+                prompt_tok = 300 + sum(len(c["content"]) for c in fused) + len(sub_edges) * 18
+                comp_tok = max(1, len(full_answer))
+                cost_cny = round(((prompt_tok + comp_tok) / 1000.0) * model["cost_per_1k_tokens"], 5)
+                spans.append({"name": "外部LLM流式生成 (Upstream SSE)", "duration_ms": gen_ms, "status": "ok", "detail": f"{cfg.get('model_name')} · {prompt_tok + comp_tok} tokens"})
+                total_ms = sum(s["duration_ms"] for s in spans)
+                trace = {
+                    "trace_id": trace_id,
+                    "timestamp": time.strftime("%H:%M:%S"),
+                    "tenant_id": tenant_id,
+                    "role": role,
+                    "scenario": scenario,
+                    "query": query,
+                    "model_used": str(cfg.get("model_name") or model["name"]),
+                    "model_tier": "External SSE Stream",
+                    "cache_hit": False,
+                    "total_ms": total_ms,
+                    "prompt_tokens": prompt_tok,
+                    "completion_tokens": comp_tok,
+                    "cost_cny": cost_cny,
+                    "status": "ok",
+                    "spans": spans,
+                }
+                self.record_trace(trace)
+                if use_cache:
+                    self.semantic_cache.put(
+                        tenant_id,
+                        norm_key,
+                        q_vec,
+                        {**meta_payload, "answer": full_answer, "total_ms": total_ms, "cost_cny": cost_cny, "tokens": {"prompt": prompt_tok, "completion": comp_tok, "total": prompt_tok + comp_tok}, "spans": spans},
+                    )
+                yield f"event: done\ndata: {json.dumps({'trace_id': trace_id, 'total_ms': total_ms}, ensure_ascii=False)}\n\n"
+                return
+
+        # Default / fallback: grounded local synthesis streamed as SSE chunks
         res = self.answer_query(tenant_id, role, query, history, scenario)
         meta_payload = {k: v for k, v in res.items() if k != "answer"}
         yield f"event: meta\ndata: {json.dumps(meta_payload, ensure_ascii=False)}\n\n"
@@ -630,7 +800,7 @@ class PlatformState:
         for i in range(0, len(answer), step):
             chunk = answer[i : i + step]
             yield f"event: delta\ndata: {json.dumps({'text': chunk}, ensure_ascii=False)}\n\n"
-            time.sleep(0.025)
+            time.sleep(0.02)
 
         yield f"event: done\ndata: {json.dumps({'trace_id': res['trace_id'], 'total_ms': res['total_ms']}, ensure_ascii=False)}\n\n"
 
@@ -680,6 +850,46 @@ class PlatformState:
         self.store.save_graph_state(tenant_id, tenant["graph"])
         self.semantic_cache.clear_tenant(tenant_id)
         return added_nodes, added_edges
+
+    def delete_document(self, tenant_id: str, doc_id: str) -> dict[str, Any]:
+        """Delete a document from a tenant, prune orphaned graph nodes, rebuild indexes & Louvain communities."""
+        with self._state_lock:
+            tenant = self.get_tenant(tenant_id)
+            before = len(tenant["documents"])
+            tenant["documents"] = [d for d in tenant["documents"] if d["id"] != doc_id]
+            if len(tenant["documents"]) == before:
+                raise KeyError(doc_id)
+            self.store.delete_document(tenant_id, doc_id)
+
+            # Remove doc_id provenance from graph nodes; drop nodes orphaned from all docs
+            kept_nodes: list[dict[str, Any]] = []
+            removed_node_ids: set[str] = set()
+            for node in tenant["graph"]["nodes"]:
+                doc_ids = [d for d in node.get("doc_ids", []) if d != doc_id]
+                if len(node.get("doc_ids", [])) > 0 and len(doc_ids) == 0:
+                    removed_node_ids.add(node["id"])
+                else:
+                    node["doc_ids"] = doc_ids
+                    kept_nodes.append(node)
+            kept_edges = [
+                e for e in tenant["graph"]["edges"]
+                if e["source"] not in removed_node_ids and e["target"] not in removed_node_ids
+            ]
+            tenant["graph"]["nodes"] = kept_nodes
+            tenant["graph"]["edges"] = kept_edges
+
+            self._rebuild_tenant_indexes(tenant_id, tenant)
+            self.graph_engines[tenant_id].rebuild_louvain_communities()
+            self.store.save_graph_state(tenant_id, tenant["graph"])
+            self.semantic_cache.clear_tenant(tenant_id)
+
+            return {
+                "ok": True,
+                "deleted_doc_id": doc_id,
+                "removed_orphan_nodes": len(removed_node_ids),
+                "remaining_docs": len(tenant["documents"]),
+                "remaining_nodes": len(tenant["graph"]["nodes"]),
+            }
 
     # ---------- Embedding Lab (Real LSA Dense Vectors) ----------
     def compute_embedding_pair(self, tenant_id: str, text_a: str, text_b: str) -> dict[str, Any]:
@@ -918,31 +1128,98 @@ class PlatformState:
         tenant = self.get_tenant(tenant_id)
         m = tenant["ops_metrics"]
         t_traces = [t for t in self.traces if t["tenant_id"] == tenant_id]
-        avg_trace_ms = int(sum(t["total_ms"] for t in t_traces) / max(1, len(t_traces))) if t_traces else m["avg_latency_ms"]
+        latencies = [t["total_ms"] for t in t_traces]
+        avg_trace_ms = int(np.mean(latencies)) if latencies else m["avg_latency_ms"]
+        p50_ms = int(np.percentile(latencies, 50)) if latencies else int(m["avg_latency_ms"] * 0.85)
+        p95_ms = int(np.percentile(latencies, 95)) if latencies else int(m["avg_latency_ms"] * 1.45)
+        live_cache_hits = sum(1 for t in t_traces if t.get("cache_hit"))
+        live_cache_rate = (live_cache_hits / len(t_traces)) if t_traces else m["cache_hit_rate"]
+
+        # Real per-model breakdown from persisted traces
+        model_stats: dict[str, dict[str, Any]] = {}
+        total_trace_cost = 0.0
+        for tr in t_traces:
+            key = tr["model_used"]
+            row = model_stats.setdefault(key, {"tier": tr["model_tier"], "calls": 0, "tokens": 0, "cost": 0.0})
+            row["calls"] += 1
+            row["tokens"] += tr["prompt_tokens"] + tr["completion_tokens"]
+            row["cost"] += float(tr.get("cost_cny", 0.0))
+            total_trace_cost += float(tr.get("cost_cny", 0.0))
+
+        # Real low-degree sparse graph entities (degree <= 1) needing richer documentation
+        graph_eng = self.graph_engines[tenant_id]
+        sparse_entities = sorted(
+            [(nid, graph_eng.G.degree(nid)) for nid in graph_eng.G.nodes()],
+            key=lambda x: x[1],
+        )
+        sparse_list = [nid for nid, deg in sparse_entities if deg <= 1][:6]
+
         routing = self.route_chat_model(tenant_id, f"生成{focus}与知识盲区运营分析", 0, "辅助运营")
+        budget_pct = round((tenant["quota"]["spent_cny"] / tenant["quota"]["monthly_budget_cny"]) * 100, 1)
+        total_chunks = sum(len(d["chunks"]) for d in tenant["documents"])
 
         gaps_md = "\n".join(
-            f"- **未命中高频问题**：{g['question']}（近7日未命中 `{g['miss_count']}` 次，建议指派 `{g['suggested_owner']}` 补充文档并触发异步构图）"
+            f"- **未命中问题**：{g['question']}（近 7 日未命中 `{g['miss_count']}` 次，责任方：`{g['suggested_owner']}`）"
             for g in m["knowledge_gaps"]
         )
         hot_md = "\n".join(
-            f"- {h['topic']}：累计咨询 `{h['count']}` 次（环比 `{h['trend']}`）"
+            f"- **{h['topic']}**：累计咨询 `{h['count']}` 次（环比 `{h['trend']}`）"
             for h in m["hot_topics"]
         )
-        budget_pct = round((tenant["quota"]["spent_cny"] / tenant["quota"]["monthly_budget_cny"]) * 100, 1)
 
-        report_md = (
-            f"### {tenant['name']} · {focus}\n\n"
-            f"**1. 核心服务态势**\n"
-            f"- 日均问答请求：`{m['daily_queries']:,}` 次 · 语义缓存命中率：`{m['cache_hit_rate']*100:.1f}%` · 实测平均延迟：`{avg_trace_ms}ms`\n"
-            f"- 月度模型预算消耗：`¥{tenant['quota']['spent_cny']:.2f}` / `¥{tenant['quota']['monthly_budget_cny']:.0f}`（已用 `{budget_pct}%`）\n"
-            f"- 当前知识资产：`{len(tenant['documents'])}` 篇文档 · `{len(tenant['graph']['nodes'])}` 个图谱实体 · `{len(tenant['graph']['edges'])}` 条关系三元组 · `{len(tenant['graph']['communities'])}` 个 Louvain 社区\n\n"
-            f"**2. 业务热点咨询洞察**\n{hot_md}\n\n"
-            f"**3. 知识盲区与治理建议（可行动项）**\n{gaps_md}\n\n"
-            f"**4. 架构优化建议**\n"
-            f"- 保持对话 LLM 分层路由（L1/L2/L3）开启，并维持评测平台四层基线回归作为发版门禁。\n"
-            f"- 建议将高频问答主题固化为租户级 LRU+TTL 预热缓存，预计可再降本 8%~12%。"
-        )
+        if "盲区" in focus:
+            sparse_md = (
+                "\n".join(f"- `{eid}`（图谱连接度 ≤ 1，建议补充跨模块关联文档）" for eid in sparse_list)
+                if sparse_list
+                else "- 当前图谱节点连接度均衡，暂无孤立实体。"
+            )
+            doc_audit_md = "\n".join(
+                f"- 《{d['title']}》：`{len(d['chunks'])}` 切片 · 分类 `{d['category']}` · 更新于 `{d['updated_at']}`"
+                for d in tenant["documents"][:6]
+            )
+            report_md = (
+                f"### {tenant['name']} · 知识盲区补全清单\n\n"
+                f"**1. 高频未命中问题优先级**\n{gaps_md}\n\n"
+                f"**2. 低连接度图谱实体（稀疏节点识别）**\n{sparse_md}\n\n"
+                f"**3. 现有文档覆盖审计（共 `{len(tenant['documents'])}` 篇 / `{total_chunks}` 切片）**\n{doc_audit_md}\n\n"
+                f"**4. 补全闭环建议**\n"
+                f"- 按未命中频次优先上传缺失 SOP / FAQ 文件至作业平台异步流水线，触发 Louvain 社区重聚类。\n"
+                f"- 文档补全后立即执行评测平台四层基线回归，验证 Recall@5 与图谱命中率提升。"
+            )
+        elif "成本" in focus:
+            model_lines = "\n".join(
+                f"- **{name}**（`{st['tier']}`）：`{st['calls']}` 次调用 · `{st['tokens']:,}` tokens · 实测费用 `¥{st['cost']:.4f}`"
+                for name, st in sorted(model_stats.items(), key=lambda kv: kv[1]["cost"], reverse=True)
+            ) or "- 暂无实时 Trace 成本明细"
+            saved_est = round(total_trace_cost * (live_cache_rate / max(0.05, 1.0 - live_cache_rate)), 4)
+            projected_remaining = round(max(0.0, tenant["quota"]["monthly_budget_cny"] - tenant["quota"]["spent_cny"]), 2)
+            report_md = (
+                f"### {tenant['name']} · 成本优化诊断报告\n\n"
+                f"**1. 预算消耗与余量概览**\n"
+                f"- 月度预算：`¥{tenant['quota']['spent_cny']:.2f}` / `¥{tenant['quota']['monthly_budget_cny']:.0f}`（已用 `{budget_pct}%`，剩余可用 `¥{projected_remaining:.2f}`）\n"
+                f"- 实测窗口缓存命中率：`{live_cache_rate*100:.1f}%`（窗口估算已节省 `¥{saved_est:.4f}`）\n\n"
+                f"**2. 按模型档位成本拆解（基于实时 Trace 聚合）**\n{model_lines}\n\n"
+                f"**3. 降本增效建议**\n"
+                f"- 高频简单事实查询保持路由至 L1 轻量层，复杂多跳推理再升档至 L3 推理层。\n"
+                f"- 建议保持 `enable_semantic_cache` 开启，并对 Top 热点咨询语料执行缓存预热。"
+            )
+        else:
+            tier_summary = " · ".join(
+                f"{st['tier'].split(' ')[0]}={st['calls']}次" for st in model_stats.values()
+            ) or "暂无调用记录"
+            report_md = (
+                f"### {tenant['name']} · 综合运营周报\n\n"
+                f"**1. 核心服务 SLA 与实时水位**\n"
+                f"- 日均问答量：`{m['daily_queries']:,}` 次 · 实测延迟：均耗 `{avg_trace_ms}ms` / P50 `{p50_ms}ms` / P95 `{p95_ms}ms`\n"
+                f"- 语义缓存命中率：基线 `{m['cache_hit_rate']*100:.1f}%`（近窗口实测 `{live_cache_rate*100:.1f}%`）\n"
+                f"- 模型分层流量分布：{tier_summary}\n"
+                f"- 知识资产规模：`{len(tenant['documents'])}` 篇文档 · `{total_chunks}` 切片 · `{len(tenant['graph']['nodes'])}` 实体 · `{len(tenant['graph']['edges'])}` 关系 · `{len(tenant['graph']['communities'])}` 社区\n\n"
+                f"**2. 业务热点咨询 Top**\n{hot_md}\n\n"
+                f"**3. 关键知识盲区与下周行动项**\n{gaps_md}\n\n"
+                f"**4. 架构健康建议**\n"
+                f"- 当前月度预算已用 `{budget_pct}%`，建议维持分层路由与发版前评测回归门禁。"
+            )
+
         return {
             "tenant_id": tenant_id,
             "focus": focus,
@@ -950,5 +1227,13 @@ class PlatformState:
             "routing": routing,
             "metrics": m,
             "budget_pct": budget_pct,
+            "live_stats": {
+                "trace_count": len(t_traces),
+                "avg_ms": avg_trace_ms,
+                "p50_ms": p50_ms,
+                "p95_ms": p95_ms,
+                "cache_hit_rate": round(live_cache_rate, 3),
+                "sparse_entities": sparse_list,
+            },
             "report_markdown": report_md,
         }

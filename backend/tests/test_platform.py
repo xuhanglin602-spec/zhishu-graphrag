@@ -329,3 +329,127 @@ def test_sse_stream_openai_compat_and_prometheus(client: TestClient) -> None:
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["storage"] == "sqlite-wal"
+
+
+def test_real_docx_file_upload_and_document_delete(client: TestClient) -> None:
+    from docx import Document
+
+    buf = io.BytesIO()
+    doc = Document()
+    doc.add_paragraph("「星盾灾备中心」负责核心集群双活容灾切换。")
+    table = doc.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "组件"
+    table.cell(0, 1).text = "RTO目标"
+    table.cell(1, 0).text = "星盾切换网关"
+    table.cell(1, 1).text = "30秒"
+    doc.save(buf)
+    buf.seek(0)
+
+    up = client.post(
+        "/api/workbench/tasks/upload",
+        headers={"X-Tenant-Id": "tenant-star", "X-Role": "tenant_admin"},
+        files={
+            "file": (
+                "starshield_dr.docx",
+                buf,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+        data={"category": "灾备SOP"},
+    )
+    assert up.status_code == 200
+    task_id = up.json()["task_id"]
+
+    status = "queued"
+    for _ in range(30):
+        tasks = client.get(
+            "/api/workbench/tasks",
+            headers={"X-Tenant-Id": "tenant-star", "X-Role": "tenant_admin"},
+        ).json()["tasks"]
+        target = next((t for t in tasks if t["task_id"] == task_id), None)
+        if target and target["status"] == "completed":
+            status = "completed"
+            break
+        time.sleep(0.15)
+    assert status == "completed"
+
+    graph_before = client.get(
+        "/api/workbench/graph",
+        headers={"X-Tenant-Id": "tenant-star", "X-Role": "tenant_admin"},
+    ).json()
+    uploaded = next((d for d in graph_before["documents"] if d["title"] == "starshield_dr"), None)
+    assert uploaded is not None
+
+    # Verify table cell content was parsed and is searchable
+    search_res = client.post(
+        "/api/app/search",
+        headers={"X-Tenant-Id": "tenant-star", "X-Role": "member"},
+        json={"query": "星盾切换网关 RTO目标 30秒"},
+    ).json()
+    assert any(r["doc_id"] == uploaded["id"] for r in search_res["fused_results"])
+
+    # Delete the uploaded document and confirm orphan cleanup & 404 on repeat delete
+    del_res = client.delete(
+        f"/api/workbench/documents/{uploaded['id']}",
+        headers={"X-Tenant-Id": "tenant-star", "X-Role": "tenant_admin"},
+    )
+    assert del_res.status_code == 200
+    assert del_res.json()["deleted_doc_id"] == uploaded["id"]
+
+    del_again = client.delete(
+        f"/api/workbench/documents/{uploaded['id']}",
+        headers={"X-Tenant-Id": "tenant-star", "X-Role": "tenant_admin"},
+    )
+    assert del_again.status_code == 404
+
+    graph_after = client.get(
+        "/api/workbench/graph",
+        headers={"X-Tenant-Id": "tenant-star", "X-Role": "tenant_admin"},
+    ).json()
+    assert all(d["id"] != uploaded["id"] for d in graph_after["documents"])
+
+
+def test_distinct_data_driven_ops_reports(client: TestClient) -> None:
+    presets = ["综合运营周报", "知识盲区补全清单", "成本优化诊断报告"]
+    bodies: list[str] = []
+    for focus in presets:
+        res = client.post(
+            "/api/app/ops-assist",
+            headers={"X-Tenant-Id": "tenant-star", "X-Role": "member"},
+            json={"focus": focus},
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert "live_stats" in data
+        bodies.append(data["report_markdown"])
+    assert len(set(bodies)) == 3
+    assert "低连接度图谱实体" in bodies[1]
+    assert "按模型档位成本拆解" in bodies[2]
+
+
+def test_cloud_mode_private_routing_enforcement(client: TestClient) -> None:
+    # Member blocked from model router test endpoint
+    assert client.post(
+        "/api/model/route-test",
+        headers={"X-Tenant-Id": "tenant-star", "X-Role": "member"},
+        json={"query": "请分析多跳根因和策略对比"},
+    ).status_code == 403
+
+    # Switch to private cloud mode
+    sw = client.post(
+        "/api/governance/cloud-mode",
+        headers={"X-Tenant-Id": "tenant-star", "X-Role": "super_admin"},
+        json={"mode": "private"},
+    )
+    assert sw.status_code == 200
+
+    # Complex query on standard tenant must be routed strictly to private model
+    rt = client.post(
+        "/api/model/route-test",
+        headers={"X-Tenant-Id": "tenant-star", "X-Role": "tenant_admin"},
+        json={"query": "请分析12月14日检索延迟毛刺的根因，并对比纯向量和图谱召回的策略利弊"},
+    )
+    assert rt.status_code == 200
+    assert rt.json()["private_enforced"] is True
+    assert rt.json()["model"]["scope"] == "private"
+
