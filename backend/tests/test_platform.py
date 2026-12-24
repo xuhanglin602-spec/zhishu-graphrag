@@ -453,3 +453,30 @@ def test_cloud_mode_private_routing_enforcement(client: TestClient) -> None:
     assert rt.json()["private_enforced"] is True
     assert rt.json()["model"]["scope"] == "private"
 
+
+def test_health_head_and_db_path_env_override(client: TestClient) -> None:
+    import os
+    from storage import SQLiteStore
+
+    get_health = client.get("/health")
+    assert get_health.status_code == 200
+    assert get_health.json()["status"] == "ok"
+
+    head_health = client.head("/health")
+    assert head_health.status_code == 200
+
+    tmp_dir = Path(__file__).resolve().parents[1] / ".test_tmp" / uuid.uuid4().hex
+    tmp_db = tmp_dir / "env_override.db"
+    prev_env = os.environ.get("GRAPHRAG_DB_PATH")
+    os.environ["GRAPHRAG_DB_PATH"] = str(tmp_db)
+    try:
+        store = SQLiteStore()
+        assert store.db_path == tmp_db
+        assert tmp_db.exists()
+    finally:
+        if prev_env is None:
+            os.environ.pop("GRAPHRAG_DB_PATH", None)
+        else:
+            os.environ["GRAPHRAG_DB_PATH"] = prev_env
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+

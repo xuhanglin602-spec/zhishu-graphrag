@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 import uuid
 from typing import Any
@@ -163,7 +164,7 @@ def enforce_gateway(
 
 
 # ---------- 0. Health, Prometheus Metrics & Bootstrap ----------
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health_check() -> dict[str, Any]:
     return {"status": "ok", "version": "2.0.0", "storage": "sqlite-wal", "tenants": len(state.tenants)}
 
@@ -808,7 +809,7 @@ if _FRONTEND_DIST.is_dir():
     if _assets_dir.is_dir():
         app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="assets")
 
-    @app.get("/{full_path:path}")
+    @app.api_route("/{full_path:path}", methods=["GET", "HEAD"])
     def serve_spa(full_path: str):
         dist_root = _FRONTEND_DIST.resolve()
         candidate = (dist_root / full_path).resolve()
@@ -820,4 +821,4 @@ if _FRONTEND_DIST.is_dir():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=False)
+    uvicorn.run("main:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")), reload=False)

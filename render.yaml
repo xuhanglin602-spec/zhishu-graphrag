@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: zhishu-graphrag
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: CLOUD_MODE
+        value: hybrid
+      - key: GRAPHRAG_JWT_SECRET
+        generateValue: true
+      - key: EXTERNAL_LLM_ENABLED
+        value: "false"
+      - key: GRAPHRAG_DB_PATH
+        value: /tmp/graphrag.db

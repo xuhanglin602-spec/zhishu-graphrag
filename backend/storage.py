@@ -31,7 +31,11 @@ class SQLiteStore:
     """Thread-safe SQLite store in WAL mode persisting tenants, docs, graphs, traces, evals & tasks."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
-        self.db_path = Path(db_path) if db_path else DEFAULT_DB_PATH
+        if db_path is not None:
+            self.db_path = Path(db_path)
+        else:
+            env_db_path = os.getenv("GRAPHRAG_DB_PATH", "").strip()
+            self.db_path = Path(env_db_path) if env_db_path else DEFAULT_DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._init_schema()

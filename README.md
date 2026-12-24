@@ -140,6 +140,16 @@ Windows PowerShell 也可在根目录直接执行 `.\start.ps1` 一键拉起前�
 - `tenant-fin`（华鼎金融 · 合规风控知识库，高敏私有路由策略）
 - `tenant-mfg`（云帆制造 · 设备运维知识库）
 
+### 方式三：一键云端部署（免费在线 Demo）
+
+仓库内置多阶段单容器镜像，默认零外部 API Key 即可启动三租户完整控制台：
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/xuhanglin602-spec/zhishu-graphrag)
+
+- **Hugging Face Spaces（Docker · 免费 2 vCPU / 16 GB）**：已提供 [`deploy/huggingface/README.md`](./deploy/huggingface/README.md) 与手动同步工作流 [`.github/workflows/sync-hf-space.yml`](./.github/workflows/sync-hf-space.yml)。
+- **Render Blueprint（自动 HTTPS）**：点击上方按钮读取 [`render.yaml`](./render.yaml) 一键部署。
+- 详细步骤与环境变量说明见 [docs/DEPLOY.md](./docs/DEPLOY.md)。
+
 ---
 
 ## 🔌 OpenAI 兼容接口调用
@@ -198,6 +208,8 @@ print(resp.choices[0].message.content)
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `CLOUD_MODE` | `hybrid` | 初始部署形态：`hybrid` / `private` / `public` |
+| `PORT` | `8000` | HTTP 监听端口（云平台 PaaS 自动注入） |
+| `GRAPHRAG_DB_PATH` | `./backend/data/graphrag.db` | SQLite 数据库路径（临时文件系统可设为 `/tmp/graphrag.db`） |
 | `GRAPHRAG_JWT_SECRET` | — | HS256 JWT 签名密钥（生产环境务必替换为高熵随机值） |
 | `EXTERNAL_LLM_ENABLED` | `false` | 是否启用外部 OpenAI 兼容大模型（开启后 SSE 自动透传上游流） |
 | `EXTERNAL_LLM_BASE_URL` | `https://api.deepseek.com/v1` | 上游大模型 API 地址（仅允许 `http://` 或 `https://`） |

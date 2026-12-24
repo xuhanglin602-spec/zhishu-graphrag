@@ -91,6 +91,16 @@ npm run dev
 
 Windows users can also run `.\start.ps1` from the repository root.
 
+### One-Click Cloud Deployment (Free Demo)
+
+The multi-stage single-container image runs the full 3-tenant console with zero external API keys required:
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/xuhanglin602-spec/zhishu-graphrag)
+
+- **Hugging Face Spaces (Docker · Free 2 vCPU / 16 GB)**: Pre-configured via [`deploy/huggingface/README.md`](./deploy/huggingface/README.md) and manual sync workflow [`.github/workflows/sync-hf-space.yml`](./.github/workflows/sync-hf-space.yml).
+- **Render Blueprint (Managed HTTPS)**: Click the button above to deploy from [`render.yaml`](./render.yaml).
+- Full step-by-step instructions are available in [docs/DEPLOY.md](./docs/DEPLOY.md).
+
 ---
 
 ## 🔌 OpenAI-Compatible API
@@ -121,6 +131,8 @@ Copy `.env.example` to `.env` (automatically loaded on startup):
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `CLOUD_MODE` | `hybrid` | Initial cloud topology: `hybrid`, `private`, or `public` |
+| `PORT` | `8000` | HTTP listen port (auto-injected by PaaS runtimes) |
+| `GRAPHRAG_DB_PATH` | `./backend/data/graphrag.db` | SQLite database file path (e.g. `/tmp/graphrag.db` on ephemeral filesystems) |
 | `GRAPHRAG_JWT_SECRET` | — | HS256 JWT signing secret (replace with a high-entropy secret in production) |
 | `EXTERNAL_LLM_ENABLED` | `false` | Enable external OpenAI-compatible LLM (enables upstream SSE streaming) |
 | `EXTERNAL_LLM_BASE_URL` | `https://api.deepseek.com/v1` | Upstream API base URL (`http://` or `https://` only) |

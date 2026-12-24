@@ -1,0 +1,16 @@
+.git
+.github
+.gitignore
+.env
+frontend/node_modules
+frontend/dist
+backend/data
+backend/.test_tmp
+**/__pycache__
+*.pyc
+.pytest_cache
+docs/RESUME_GUIDE.md
+*.db
+*.db-wal
+*.db-shm
+start.ps1

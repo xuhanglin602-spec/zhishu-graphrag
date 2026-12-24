@@ -1,0 +1,87 @@
+name: Sync to Hugging Face Spaces
+
+on:
+  workflow_dispatch:
+    inputs:
+      space_id:
+        description: "Target Hugging Face Space ID (e.g. username/zhishu-graphrag). Defaults to repo variable HF_SPACE_ID."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Push Docker Space
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate configuration
+        id: cfg
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          INPUT_SPACE_ID: ${{ github.event.inputs.space_id }}
+          VAR_SPACE_ID: ${{ vars.HF_SPACE_ID }}
+        run: |
+          SPACE_ID="${INPUT_SPACE_ID:-$VAR_SPACE_ID}"
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::Missing repository secret HF_TOKEN. Create a Write token at https://huggingface.co/settings/tokens and add it under Settings -> Secrets and variables -> Actions -> Secrets."
+            exit 1
+          fi
+          if [ -z "$SPACE_ID" ]; then
+            echo "::error::Missing target Space ID. Pass the space_id workflow input or set repository variable HF_SPACE_ID (format: <username>/<space-name>)."
+            exit 1
+          fi
+          if [[ ! "$SPACE_ID" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid Space ID format: $SPACE_ID (expected <username>/<space-name>)."
+            exit 1
+          fi
+          echo "space_id=$SPACE_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble clean Space payload
+        run: |
+          STAGE_DIR="$RUNNER_TEMP/hf-space"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          git ls-files -z | while IFS= read -r -d '' file; do
+            case "$file" in
+              .github/*|docs/RESUME_GUIDE.md) continue ;;
+            esac
+            mkdir -p "$STAGE_DIR/$(dirname "$file")"
+            cp "$file" "$STAGE_DIR/$file"
+          done
+
+          # Replace root README with Hugging Face Space YAML-frontmatter README
+          cp deploy/huggingface/README.md "$STAGE_DIR/README.md"
+
+      - name: Push to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SPACE_ID: ${{ steps.cfg.outputs.space_id }}
+        run: |
+          STAGE_DIR="$RUNNER_TEMP/hf-space"
+          cd "$STAGE_DIR"
+          git init -b main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Deploy zhishu-graphrag from GitHub (${{ github.sha }})"
+
+          # Use GIT_ASKPASS so the token never appears in URLs, git config, or logs
+          ASKPASS_SCRIPT="$RUNNER_TEMP/hf-askpass.sh"
+          cat > "$ASKPASS_SCRIPT" << 'EOF'
+          #!/bin/sh
+          case "$1" in
+            *Username*) echo "oauth2" ;;
+            *Password*) echo "$HF_TOKEN" ;;
+          esac
+          EOF
+          chmod +x "$ASKPASS_SCRIPT"
+          trap 'rm -f "$ASKPASS_SCRIPT"' EXIT
+
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$ASKPASS_SCRIPT" \
+            git push --force "https://huggingface.co/spaces/${SPACE_ID}" main
